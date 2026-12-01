@@ -26,6 +26,7 @@ const formationsDistance = await getCollection(
         autocomplete="off"
       />
     </div>
+    <input type="hidden" id="startedAt" name="startedAt" value="" />
 
     <!-- 1. Type de demande -->
     <div class="space-y-2">
@@ -146,16 +147,21 @@ const formationsDistance = await getCollection(
     </div>
   </form>
 </div>
+
 <!-- Données JSON injectées proprement pour le script -->
 <script is:inline define:vars={{ soins, formations, formationsDistance }}>
   const form = document.getElementById("contactForm");
   const honeypotInput = document.getElementById("company");
+  const startedAtInput = document.getElementById("startedAt");
   let firstInteractedAt = null;
   const MIN_INTERACTION_DELAY_MS = 2500;
 
   const markInteraction = () => {
     if (firstInteractedAt === null) {
       firstInteractedAt = Date.now();
+      if (startedAtInput) {
+        startedAtInput.value = String(firstInteractedAt);
+      }
     }
   };
 
@@ -222,7 +228,7 @@ const formationsDistance = await getCollection(
       const selectedItem = dataStore[category].find((i) => i.id === selectedId);
       if (selectedItem) {
         recapTitle.textContent = selectedItem.data.title;
-        recapDetails.textContent = `Durée : ${selectedItem.data.duree} | Tarif : ${selectedItem.data.prix} €`;
+        recapDetails.textContent = `⏱ Durée : ${selectedItem.data.duree} | 💶 Tarif : ${selectedItem.data.prix} €`;
         recapResume.textContent =
           selectedItem.data.resume || selectedItem.data.subtitle || "";
         recapCard.classList.remove("hidden");

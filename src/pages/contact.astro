@@ -23,52 +23,134 @@ const formationsDistanceList = formationsDistanceEntries.map(
 let successMessage = "";
 let errorMessage = "";
 
+const MIN_SUBMIT_DELAY_MS = 2500;
+const turnstileSiteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY || "";
+const turnstileSecretKey = import.meta.env.TURNSTILE_SECRET_KEY || "";
+
+async function verifyTurnstileToken(token: string, remoteip?: string | null) {
+  if (!turnstileSecretKey) {
+    return false;
+  }
+
+  const formData = new URLSearchParams();
+  formData.append("secret", turnstileSecretKey);
+  formData.append("response", token);
+  if (remoteip) {
+    formData.append("remoteip", remoteip);
+  }
+
+  const res = await fetch(
+    "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: formData.toString(),
+    },
+  );
+
+  if (!res.ok) {
+    return false;
+  }
+
+  const outcome = (await res.json()) as { success?: boolean };
+  return Boolean(outcome.success);
+}
+
 if (Astro.request.method === "POST") {
   try {
     const data = await Astro.request.formData();
-    const category = data.get("category")?.toString() || "";
-    const specificChoice =
-      data.get("specificChoice")?.toString() || "Non spécifié";
-    const fullname = data.get("fullname")?.toString() || "";
-    const email = data.get("email")?.toString() || "";
-    const phone = data.get("phone")?.toString() || "Non renseigné";
-    const message = data.get("message")?.toString() || "";
 
-    const motifComplet =
-      specificChoice !== "Non spécifié"
-        ? `${category} : ${specificChoice}`
-        : category;
-
-    const resend = new Resend(import.meta.env.RESEND_API_KEY);
-
-    const { error } = await resend.emails.send({
-      from: "onboarding@resend.dev", // Obligatoire en mode test gratuit
-      to: ["poosingloic@gmail.com"], // Ton adresse (seule autorisée actuellement par Resend)
-      replyTo: email,
-      subject: `[Contact Site] ${motifComplet} - De ${fullname}`,
-      html: `
-        <h2>Nouveau message reçu depuis le site</h2>
-        <p><strong>Destinataire initial :</strong> Virginie Delayer (virginiedelayerbienetre@gmail.com)</p>
-        <p><strong>Sujet principal :</strong> ${category}</p>
-        <p><strong>Précision :</strong> ${specificChoice}</p>
-        <hr />
-        <p><strong>Nom :</strong> ${fullname}</p>
-        <p><strong>Email :</strong> ${email}</p>
-        <p><strong>Téléphone :</strong> ${phone}</p>
-        <hr />
-        <h3>Message :</h3>
-        <p style="white-space: pre-wrap;">${message}</p>
-      `,
-    });
-
-    if (error) {
-      errorMessage = "Une erreur est survenue lors de l'envoi du message.";
-    } else {
+    // 1. Honeypot côté serveur : rejet silencieux si rempli
+    const honeypot = data.get("company")?.toString().trim() || "";
+    if (honeypot) {
       successMessage =
         "Votre message a bien été envoyé ! Virginie vous répondra sous 24h.";
+    } else {
+      // 2. Délai minimal depuis la première interaction
+      const startedAtRaw = data.get("startedAt")?.toString() || "";
+      const startedAt = Number(startedAtRaw);
+      const elapsed =
+        Number.isFinite(startedAt) && startedAt > 0
+          ? Date.now() - startedAt
+          : 0;
+
+      const category = data.get("category")?.toString().trim() || "";
+      const specificChoice =
+        data.get("specificChoice")?.toString().trim() || "Non spécifié";
+      const fullname = data.get("fullname")?.toString().trim() || "";
+      const email = data.get("email")?.toString().trim() || "";
+      const phone = data.get("phone")?.toString().trim() || "Non renseigné";
+      const message = data.get("message")?.toString().trim() || "";
+      const turnstileToken =
+        data.get("cf-turnstile-response")?.toString().trim() || "";
+
+      const clientIp =
+        Astro.request.headers.get("cf-connecting-ip") ||
+        Astro.request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+        null;
+
+      const isTurnstileValid = turnstileToken
+        ? await verifyTurnstileToken(turnstileToken, clientIp)
+        : false;
+
+      if (elapsed < MIN_SUBMIT_DELAY_MS) {
+        errorMessage =
+          "Merci de patienter quelques secondes avant d'envoyer votre message.";
+      } else if (!isTurnstileValid) {
+        errorMessage =
+          "La vérification anti-robot a échoué. Merci de réessayer.";
+      } else if (
+        !category ||
+        !fullname ||
+        !email ||
+        !message ||
+        fullname.length > 120 ||
+        email.length > 160 ||
+        phone.length > 40 ||
+        message.length > 4000
+      ) {
+        errorMessage =
+          "Veuillez vérifier que tous les champs obligatoires sont correctement remplis.";
+      } else {
+        const motifComplet =
+          specificChoice !== "Non spécifié"
+            ? `${category} : ${specificChoice}`
+            : category;
+
+        const resend = new Resend(import.meta.env.RESEND_API_KEY);
+
+        const { error } = await resend.emails.send({
+          from: "onboarding@resend.dev",
+          to: ["poosingloic@gmail.com"],
+          replyTo: email,
+          subject: `[Contact Site] ${motifComplet} - De ${fullname}`,
+          html: `
+            <h2>Nouveau message reçu depuis le site</h2>
+            <p><strong>Destinataire initial :</strong> Virginie Delayer (virginiedelayerbienetre@gmail.com)</p>
+            <p><strong>Sujet principal :</strong> ${category}</p>
+            <p><strong>Précision :</strong> ${specificChoice}</p>
+            <hr />
+            <p><strong>Nom :</strong> ${fullname}</p>
+            <p><strong>Email :</strong> ${email}</p>
+            <p><strong>Téléphone :</strong> ${phone}</p>
+            <hr />
+            <h3>Message :</h3>
+            <p style="white-space: pre-wrap;">${message}</p>
+          `,
+        });
+
+        if (error) {
+          errorMessage = "Une erreur est survenue lors de l'envoi du message.";
+        } else {
+          successMessage =
+            "Votre message a bien été envoyé ! Virginie vous répondra sous 24h.";
+        }
+      }
     }
   } catch (err) {
-    console.error("ERREUR CAPTUREE PAR RESEND/SERVEUR:", err); // <-- AJOUTE CETTE LIGNE
+    console.error("ERREUR CAPTUREE PAR RESEND/SERVEUR:", err);
     errorMessage =
       "Une erreur technique est survenue. Veuillez réessayer. Détail : " +
       (err instanceof Error ? err.message : String(err));
@@ -139,6 +221,11 @@ const schemaContact = {
 
 <MainLayout title={titleSEO} description={descriptionSEO} bodyId="page-contact">
   <script type="application/ld+json" set:html={JSON.stringify(schemaContact)} />
+  <script
+    src="https://challenges.cloudflare.com/turnstile/v0/api.js"
+    async
+    defer
+  ></script>
 
   <PageHero
     category="A votre ecoute"
@@ -149,16 +236,12 @@ const schemaContact = {
 
   <section class="vd-contact-section">
     <div class="vd-container">
-      {
-        successMessage && (
-          <div class="vd-alert vd-alert-success">{successMessage}</div>
-        )
-      }
-      {
-        errorMessage && (
-          <div class="vd-alert vd-alert-error">{errorMessage}</div>
-        )
-      }
+      {successMessage && (
+        <div class="vd-alert vd-alert-success">{successMessage}</div>
+      )}
+      {errorMessage && (
+        <div class="vd-alert vd-alert-error">{errorMessage}</div>
+      )}
 
       <div class="vd-contact-grid">
         <!-- COLONNE GAUCHE : INFOS -->
@@ -175,7 +258,9 @@ const schemaContact = {
 
           <div class="vd-glass-card vd-info-card">
             <div class="vd-info-item">
-              <div class="vd-info-icon" aria-hidden="true">📍</div>
+              <div class="vd-info-icon" aria-hidden="true">
+                📍
+              </div>
               <div>
                 <span class="vd-info-label">Secteur d'intervention</span>
                 <p class="vd-info-value">
@@ -185,18 +270,22 @@ const schemaContact = {
             </div>
 
             <div class="vd-info-item">
-              <div class="vd-info-icon" aria-hidden="true">📞</div>
+              <div class="vd-info-icon" aria-hidden="true">
+                📞
+              </div>
               <div>
                 <span class="vd-info-label">Téléphone</span>
-                <a href="tel:+33660693241" class="vd-info-value vd-link"
-                  >06 60 69 32 41</a
-                >
+                <a href="tel:+33660693241" class="vd-info-value vd-link">
+                  06 60 69 32 41
+                </a>
                 <span class="vd-info-sub">Du lundi au samedi (9h - 19h)</span>
               </div>
             </div>
 
             <div class="vd-info-item">
-              <div class="vd-info-icon" aria-hidden="true">✉️</div>
+              <div class="vd-info-icon" aria-hidden="true">
+                ✉️
+              </div>
               <div>
                 <span class="vd-info-label">Adresse Email</span>
                 <a
@@ -209,7 +298,9 @@ const schemaContact = {
             </div>
 
             <div class="vd-info-item">
-              <div class="vd-info-icon" aria-hidden="true">🌐</div>
+              <div class="vd-info-icon" aria-hidden="true">
+                🌐
+              </div>
               <div>
                 <span class="vd-info-label">Réseaux Sociaux</span>
                 <a
@@ -241,12 +332,28 @@ const schemaContact = {
               <h3 class="vd-form-title">Envoyer un message</h3>
             </div>
 
-            <form class="vd-contact-form" method="POST">
+            <form class="vd-contact-form" method="POST" id="vdContactForm">
+              <!-- Honeypot : hors écran, ignoré par les humains, souvent rempli par les bots -->
+              <div
+                style="position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden;"
+                aria-hidden="true"
+              >
+                <label for="company">Société</label>
+                <input
+                  type="text"
+                  id="company"
+                  name="company"
+                  tabindex="-1"
+                  autocomplete="off"
+                />
+              </div>
+              <input type="hidden" id="startedAt" name="startedAt" value="" />
+
               <!-- CHAMP 1 : OBJET PRINCIPAL -->
               <div class="vd-field-group">
-                <label for="category" class="vd-label"
-                  >De quoi s'agit-il ? *</label
-                >
+                <label for="category" class="vd-label">
+                  De quoi s'agit-il ? *
+                </label>
                 <div class="vd-select-wrapper">
                   <select
                     id="category"
@@ -254,21 +361,21 @@ const schemaContact = {
                     required
                     class="vd-input vd-select"
                   >
-                    <option value="" disabled selected
-                      >Choisissez une option...</option
-                    >
-                    <option value="Soin & Massage"
-                      >Un soin / massage bien-être</option
-                    >
-                    <option value="Formation en présentiel"
-                      >Une formation en présentiel</option
-                    >
-                    <option value="Formation en ligne"
-                      >Une formation en ligne</option
-                    >
-                    <option value="Autre demande"
-                      >Autre demande / Échange général</option
-                    >
+                    <option value="" disabled selected>
+                      Choisissez une option...
+                    </option>
+                    <option value="Soin & Massage">
+                      Un soin / massage bien-être
+                    </option>
+                    <option value="Formation en présentiel">
+                      Une formation en présentiel
+                    </option>
+                    <option value="Formation en ligne">
+                      Une formation en ligne
+                    </option>
+                    <option value="Autre demande">
+                      Autre demande / Échange général
+                    </option>
                   </select>
                 </div>
               </div>
@@ -279,9 +386,9 @@ const schemaContact = {
                 id="dynamic-field-wrapper"
                 style="display: none !important;"
               >
-                <label for="specificChoice" id="dynamic-label" class="vd-label"
-                  >Précision *</label
-                >
+                <label for="specificChoice" id="dynamic-label" class="vd-label">
+                  Précision *
+                </label>
                 <div class="vd-select-wrapper">
                   <select
                     id="specificChoice"
@@ -296,7 +403,9 @@ const schemaContact = {
               <!-- COORDONNÉES -->
               <div class="vd-form-row">
                 <div class="vd-field-group">
-                  <label for="fullname" class="vd-label">Prénom & Nom *</label>
+                  <label for="fullname" class="vd-label">
+                    Prénom & Nom *
+                  </label>
                   <input
                     type="text"
                     id="fullname"
@@ -309,7 +418,9 @@ const schemaContact = {
                 </div>
 
                 <div class="vd-field-group">
-                  <label for="email" class="vd-label">Votre Email *</label>
+                  <label for="email" class="vd-label">
+                    Votre Email *
+                  </label>
                   <input
                     type="email"
                     id="email"
@@ -324,9 +435,10 @@ const schemaContact = {
 
               <div class="vd-field-group">
                 <label for="phone" class="vd-label">
-                  Téléphone <span class="vd-optional"
-                    >(Optionnel - Pour vous rappeler)</span
-                  >
+                  Téléphone{" "}
+                  <span class="vd-optional">
+                    (Optionnel - Pour vous rappeler)
+                  </span>
                 </label>
                 <input
                   type="tel"
@@ -339,17 +451,26 @@ const schemaContact = {
               </div>
 
               <div class="vd-field-group">
-                <label for="message" class="vd-label"
-                  >Votre message ou vos disponibilités *</label
-                >
+                <label for="message" class="vd-label">
+                  Votre message ou vos disponibilités *
+                </label>
                 <textarea
                   id="message"
                   name="message"
                   rows="5"
                   placeholder="Précisez votre demande, vos attentes..."
                   required
-                  class="vd-input vd-textarea"></textarea>
+                  class="vd-input vd-textarea"
+                ></textarea>
               </div>
+
+              {turnstileSiteKey && (
+                <div
+                  class="cf-turnstile"
+                  data-sitekey={turnstileSiteKey}
+                  data-theme="light"
+                />
+              )}
 
               <div class="vd-form-action">
                 <button type="submit" class="vd-btn-submit">
@@ -365,9 +486,10 @@ const schemaContact = {
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     aria-hidden="true"
-                    ><line x1="22" y1="2" x2="11" y2="13"></line><polygon
-                      points="22 2 15 22 11 13 2 9 22 2"></polygon></svg
                   >
+                    <line x1="22" y1="2" x2="11" y2="13"></line>
+                    <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                  </svg>
                 </button>
               </div>
             </form>
@@ -383,6 +505,36 @@ const schemaContact = {
     is:inline
   >
     document.addEventListener("DOMContentLoaded", () => {
+      const contactForm = document.getElementById("vdContactForm");
+      const honeypotInput = document.getElementById("company");
+      const startedAtInput = document.getElementById("startedAt");
+      let firstInteractedAt = null;
+      const MIN_INTERACTION_DELAY_MS = 2500;
+
+      const markInteraction = () => {
+        if (firstInteractedAt === null) {
+          firstInteractedAt = Date.now();
+          if (startedAtInput) {
+            startedAtInput.value = String(firstInteractedAt);
+          }
+        }
+      };
+
+      contactForm?.addEventListener("focusin", markInteraction);
+      contactForm?.addEventListener("change", markInteraction);
+
+      contactForm?.addEventListener("submit", (e) => {
+        const isBotHoneypot = Boolean(honeypotInput?.value.trim());
+        const hasNoInteraction = firstInteractedAt === null;
+        const isTooFast =
+          firstInteractedAt !== null &&
+          Date.now() - firstInteractedAt < MIN_INTERACTION_DELAY_MS;
+
+        if (isBotHoneypot || hasNoInteraction || isTooFast) {
+          e.preventDefault();
+        }
+      });
+
       const categorySelect = document.getElementById("category");
       const dynamicWrapper = document.getElementById("dynamic-field-wrapper");
       const dynamicLabel = document.getElementById("dynamic-label");
